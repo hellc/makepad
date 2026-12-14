@@ -558,7 +558,11 @@ impl Tessellator {
                 let flags = p1.flags;
                 if (flags & (PT_BEVEL | PT_INNERBEVEL)) != 0 {
                     let vi_before = verts.len();
-                    self.emit_bevel_join(verts, indices, base, p0, p1, hw, hw, u0, u1);
+                    if matches!(line_join, LineJoin::Round) && (flags & PT_BEVEL) != 0 {
+                        self.emit_round_join(verts, indices, base, p0, p1, hw, u0, u1);
+                    } else {
+                        self.emit_bevel_join(verts, indices, base, p0, p1, hw, hw, u0, u1);
+                    }
                     for v in &mut verts[vi_before..] {
                         v.stroke_dist = dist;
                     }
@@ -847,6 +851,88 @@ impl Tessellator {
         indices.push(vi + 1);
         indices.push(vi + 3);
         indices.push(vi + 2);
+    }
+
+    /// Like `emit_bevel_join`, but fills the outer side of the corner with a
+    /// circular sector instead of the bevel triangle. The sector is drawn on a
+    /// fan that circumscribes it, with the same disk coordinates as round caps
+    /// (`v = 1 + cap_axis`), so the shader cuts the exact arc at any scale.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_round_join(
+        &self,
+        verts: &mut Vec<VVertex>,
+        indices: &mut Vec<u32>,
+        base: u32,
+        p0: VPoint,
+        p1: VPoint,
+        w: f32,
+        u0: f32,
+        u1: f32,
+    ) {
+        let dlx0 = p0.dy;
+        let dly0 = -p0.dx;
+        let dlx1 = p1.dy;
+        let dly1 = -p1.dx;
+        // The incoming segment ends at this pair.
+        let vi = verts.len() as u32;
+        verts.push(VVertex::new(p1.x + dlx0 * w, p1.y + dly0 * w, u0, 1.0));
+        verts.push(VVertex::new(p1.x - dlx0 * w, p1.y - dly0 * w, u1, 1.0));
+        if vi >= base + 2 {
+            indices.extend_from_slice(&[vi - 2, vi - 1, vi, vi - 1, vi + 1, vi]);
+        }
+        // The sector runs between the two segments' outer normals, around the
+        // corner's outward bisector `t`.
+        let side = if (p1.flags & PT_LEFT) != 0 { -1.0 } else { 1.0 };
+        let (ox0, oy0) = (dlx0 * side, dly0 * side);
+        let (ox1, oy1) = (dlx1 * side, dly1 * side);
+        let (mut tx, mut ty) = (p0.dx - p1.dx, p0.dy - p1.dy);
+        let tl = (tx * tx + ty * ty).sqrt();
+        if tl > 1e-6 {
+            tx /= tl;
+            ty /= tl;
+        } else {
+            (tx, ty) = (ox0, oy0);
+        }
+        // A point at (x, y) * w from the corner, with disk coordinates:
+        // u runs across `t` and v along it, as on a round cap.
+        let disk = |x: f32, y: f32| {
+            VVertex::new(
+                p1.x + x * w,
+                p1.y + y * w,
+                0.5 + (x * ty - y * tx) * 0.5,
+                1.0 + x * tx + y * ty,
+            )
+        };
+        // The tangents at the sector's ends meet the tangent at `t` here.
+        let s0 = 1.0 / (1.0 + ox0 * tx + oy0 * ty);
+        let s1 = 1.0 / (1.0 + ox1 * tx + oy1 * ty);
+        let vc = verts.len() as u32;
+        verts.push(disk(0.0, 0.0));
+        verts.push(disk(ox0, oy0));
+        verts.push(disk((ox0 + tx) * s0, (oy0 + ty) * s0));
+        verts.push(disk((ox1 + tx) * s1, (oy1 + ty) * s1));
+        verts.push(disk(ox1, oy1));
+        indices.extend_from_slice(&[
+            vc,
+            vc + 1,
+            vc + 2,
+            vc,
+            vc + 2,
+            vc + 3,
+            vc,
+            vc + 3,
+            vc + 4,
+        ]);
+        // The outgoing segment starts at this pair.
+        let vo = verts.len() as u32;
+        verts.push(VVertex::new(p1.x + dlx1 * w, p1.y + dly1 * w, u0, 1.0));
+        verts.push(VVertex::new(p1.x - dlx1 * w, p1.y - dly1 * w, u1, 1.0));
+        // Keep the bevel join's triangle on the inner side of the corner.
+        if side < 0.0 {
+            indices.extend_from_slice(&[vi, vi + 1, vo]);
+        } else {
+            indices.extend_from_slice(&[vi + 1, vo + 1, vo]);
+        }
     }
 
     /// Opt-in fast path for `fill()`: derive AA fill-side signs from contour
