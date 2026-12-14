@@ -558,7 +558,7 @@ impl Tessellator {
                 let flags = p1.flags;
                 if (flags & (PT_BEVEL | PT_INNERBEVEL)) != 0 {
                     let vi_before = verts.len();
-                    self.emit_bevel_join(verts, indices, p0, p1, hw, hw, u0, u1);
+                    self.emit_bevel_join(verts, indices, base, p0, p1, hw, hw, u0, u1);
                     for v in &mut verts[vi_before..] {
                         v.stroke_dist = dist;
                     }
@@ -795,10 +795,12 @@ impl Tessellator {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_bevel_join(
         &self,
         verts: &mut Vec<VVertex>,
         indices: &mut Vec<u32>,
+        base: u32,
         p0: VPoint,
         p1: VPoint,
         lw: f32,
@@ -830,8 +832,8 @@ impl Tessellator {
             verts.push(VVertex::new(p1.x + dlx1 * lw, p1.y + dly1 * lw, u0, 1.0));
             verts.push(VVertex::new(rx1, ry1, u1, 1.0));
         }
-        // connect to previous pair and within bevel
-        if vi >= 2 {
+        // connect to the previous pair (only if it's in this subpath) and within the bevel
+        if vi >= base + 2 {
             indices.push(vi - 2);
             indices.push(vi - 1);
             indices.push(vi);
