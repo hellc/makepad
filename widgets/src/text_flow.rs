@@ -25,6 +25,12 @@ pub(crate) fn trim_trailing_line_breaks(text: &str) -> &str {
     &text[..end]
 }
 
+/// Returns how many line breaks the `'\n'` and `'\r'` at the end of `text` make, with a `"\r\n"` as one.
+fn count_trailing_line_breaks(text: &str) -> usize {
+    let line_breaks = &text[trim_trailing_line_breaks(text).len()..];
+    line_breaks.len() - line_breaks.matches("\r\n").count()
+}
+
 script_mod! {
     use mod.prelude.widgets_internal.*
     use mod.widgets.*
@@ -877,6 +883,10 @@ pub struct TextFlow {
     /// Whether no content has been drawn yet in the current flow, list item (past its marker), quote, code block or table cell.
     #[rust]
     is_at_block_start: bool,
+    /// The line breaks that the last runs in a code block ended with. They start new lines once more
+    /// of the block follows them, so a block doesn't end with an empty line.
+    #[rust]
+    pending_code_line_breaks: usize,
 
     #[rust]
     area: Area,
@@ -978,6 +988,7 @@ impl TextFlow {
     /// Content starting on the last allowed line gets a clip so we can hide it, and with Ellipsis so does content
     /// that could wrap onto it. On the last line we turn wrapping off too, so it can't move to a row we don't have.
     pub fn begin_inline_content(&mut self, cx: &mut Cx2d) -> Option<InlineContentHold> {
+        self.start_pending_code_lines(cx);
         let is_budget_spent = self.max_lines > 0 && self.lines_drawn >= self.max_lines;
         // A new line past the budget can't hold anything, e.g., right after a list or quote ends.
         if is_budget_spent && self.collapse_block_margins && self.is_at_new_line_start(cx) {
@@ -1622,6 +1633,8 @@ impl TextFlow {
     /// Marks whatever is drawn next as the first thing on its line.
     pub(crate) fn mark_as_line_start(&mut self) {
         self.first_thing_on_a_line = true;
+        // The line the code block's line breaks would end has ended already.
+        self.pending_code_line_breaks = 0;
         self.reset_line_breaking();
     }
 
@@ -1667,6 +1680,11 @@ impl TextFlow {
     /// that ends on the last line `max_lines` allows.
     pub(crate) fn set_following_room_lazily(&mut self, pending: PendingFollowingRoom) {
         self.pending_following_room = Some(pending);
+    }
+
+    /// Whether the last run in a code block ended with line breaks that haven't started their new lines yet.
+    pub(crate) fn has_pending_code_line_breaks(&self) -> bool {
+        self.pending_code_line_breaks > 0
     }
 
     /// Whether the last line `max_lines` allows ends with an ellipsis when content gets cut.
@@ -1750,16 +1768,27 @@ impl TextFlow {
         ((line_asc + line_desc) * line_size * LPXS_PER_PT, line_asc * line_size * LPXS_PER_PT)
     }
 
-    /// Makes the current line at least as tall as a line of text, even with no text on it.
-    fn make_line_as_tall_as_text(&mut self, cx: &mut Cx2d) {
-        let (height_in_lpxs, baseline_in_lpxs) = self.get_line_height_and_baseline_in_lpxs(cx);
+    /// Makes the current line at least as tall as a line of text, or of the next run's text with `is_code`,
+    /// even with no text on it.
+    fn make_line_as_tall_as_text(&mut self, cx: &mut Cx2d, is_code: bool) {
+        let (height_in_lpxs, baseline_in_lpxs, line_spacing) = if is_code {
+            let style = self.get_run_style();
+            let style_slot = style.get_text_style_slot();
+            let (asc, desc) = self.style_metrics_em(cx, style_slot);
+            let font_size_in_lpxs = style.font_size * LPXS_PER_PT;
+            let line_spacing = self.get_text_style(style_slot).line_spacing;
+            ((asc + desc) * font_size_in_lpxs, asc * font_size_in_lpxs, line_spacing)
+        } else {
+            let (height_in_lpxs, baseline_in_lpxs) = self.get_line_height_and_baseline_in_lpxs(cx);
+            (height_in_lpxs, baseline_in_lpxs, self.text_style_normal.line_spacing)
+        };
         let font_scale = self.draw_text.font_scale as f64;
         let height = height_in_lpxs as f64 * font_scale;
         let align_list_start = cx.align_list_len();
         let pos = cx.turtle().pos();
         let turtle = cx.turtle_mut();
         turtle.allocate_height(height);
-        turtle.set_wrap_spacing((baseline_in_lpxs * (self.text_style_normal.line_spacing - 1.0)) as f64);
+        turtle.set_wrap_spacing((baseline_in_lpxs * (line_spacing - 1.0)) as f64);
         cx.emit_turtle_walk_with_role(
             Rect { pos, size: dvec2(0.0, height) },
             align_list_start,
@@ -2107,6 +2136,8 @@ impl TextFlow {
             return;
         };
         self.code_block.pop();
+        // The block ends its last line itself, so the line breaks it ends with don't start an empty one.
+        self.pending_code_line_breaks = 0;
         self.draw_block.draw_vars.area = area;
         self.draw_block.end(cx);
         self.end_block_box(cx, self.code_walk);
@@ -2281,6 +2312,18 @@ impl TextFlow {
     /// gap matches the line spacing of the most recently drawn text.
     /// This is intended for `<br>` tags in HTML rendering.
     pub fn new_line_with_wrap_spacing(&mut self, cx: &mut Cx2d) {
+        self.start_pending_code_lines(cx);
+        self.start_line_with_wrap_spacing(cx);
+    }
+
+    /// Starts the new lines that the last runs in a code block ended with, now that more of the block follows them.
+    pub(crate) fn start_pending_code_lines(&mut self, cx: &mut Cx2d) {
+        for _ in 0..std::mem::take(&mut self.pending_code_line_breaks) {
+            self.start_line_with_wrap_spacing(cx);
+        }
+    }
+
+    fn start_line_with_wrap_spacing(&mut self, cx: &mut Cx2d) {
         if self.content_truncated {
             return;
         }
@@ -2293,7 +2336,8 @@ impl TextFlow {
         }
         self.flush_block_margin(cx);
         if is_blank_line {
-            self.make_line_as_tall_as_text(cx);
+            // A blank line in a code block is as tall as one in a run of its code.
+            self.make_line_as_tall_as_text(cx, self.code_block.value() > 0);
             if self.max_lines > 0 {
                 self.charge_inline_content(cx, false);
             }
@@ -2736,6 +2780,9 @@ impl TextFlow {
             let is_at_line_start = self.first_thing_on_a_line || (self.collapse_block_margins && self.is_at_block_start);
             // A code block keeps its white space, so a line's indentation is content even at its start.
             let is_preformatted = self.code_block.value() > 0;
+            // A code block's line breaks are content too, but we draw a run without the ones it ends with,
+            // and start their new lines once more of the block follows them.
+            let num_line_breaks = if is_preformatted { count_trailing_line_breaks(text) } else { 0 };
             let text = trim_trailing_line_breaks(if !is_at_line_start || is_preformatted {
                 text
             } else if self.collapse_block_margins {
@@ -2747,12 +2794,20 @@ impl TextFlow {
             // Whitespace that starts a line or follows a list item's marker isn't content,
             // and neither is a run that was empty or only a line break.
             if text.is_empty() {
-                // An empty run past the line's start still makes a line of widgets as tall as text.
+                self.pending_code_line_breaks += num_line_breaks;
+                // An empty run past the line's start still makes a line of widgets as tall as text,
+                // and a run of a code block's line breaks ends a line of its code.
                 if !is_at_line_start {
-                    self.make_line_as_tall_as_text(cx);
+                    self.make_line_as_tall_as_text(cx, num_line_breaks > 0);
                 }
                 return;
             }
+            self.start_pending_code_lines(cx);
+            if self.content_truncated {
+                return;
+            }
+            // The run's own line breaks wait from now on, since finding the room after it reads them.
+            self.pending_code_line_breaks = num_line_breaks;
             // A run that would start a new line past the budget is dropped before its margin applies.
             if self.collapse_block_margins && self.max_lines > 0 && self.lines_drawn >= self.max_lines && self.is_at_new_line_start(cx) {
                 self.content_truncated = true;
