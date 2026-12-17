@@ -2734,7 +2734,9 @@ impl TextFlow {
             }
 
             let is_at_line_start = self.first_thing_on_a_line || (self.collapse_block_margins && self.is_at_block_start);
-            let text = trim_trailing_line_breaks(if !is_at_line_start {
+            // A code block keeps its white space, so a line's indentation is content even at its start.
+            let is_preformatted = self.code_block.value() > 0;
+            let text = trim_trailing_line_breaks(if !is_at_line_start || is_preformatted {
                 text
             } else if self.collapse_block_margins {
                 // Only html whitespace collapses, so `&nbsp;` and full-width spaces stay as content.
