@@ -492,31 +492,10 @@ impl Cx {
         let mut time_fps_wake = None;
         let flow = if d3d11_cx.device_lost.get() {
             EventFlow::Wait
-        } else if self.any_passes_dirty()
-            || self.need_redrawing()
-            || self.new_next_frames.len() != 0
-            // A time-driven shader's pass only turns dirty in the next compute_pass_repaint_order.
-            || self.demo_time_repaint
-            // A pending screenshot must never be left asleep in `GetMessageW`:
-            // nothing else would wake the loop to render the frame it needs.
-            || !self.screenshot_requests.is_empty()
-            || self.os.video_players.values().any(|p| p.keep_polling())
-        {
-            EventFlow::Poll
         } else {
-            if let Some(due) = self.time_repaint_at() {
-                let primary = with_win32_app(|app| app.beat_handles.first().map(|beat| beat.window_id))
-                    .and_then(|primary| d3d11_windows.iter().find(|window| window.window_id == primary));
-                // A beat paints for the next flip, so it comes a refresh ahead of the flip nearest the due.
-                time_fps_wake = match primary {
-                    Some(window) => match window.last_frame_stats {
-                        Some((_, sync_time)) => self.time_repaint_tick_wake(sync_time, window.refresh_period),
-                        None => Some(due - window.refresh_period),
-                    },
-                    None => Some(due),
-                };
-            }
-            EventFlow::Wait
+            // Keep a steady vsync-paced beat instead of dropping to 0 FPS on idle,
+            // so G-Sync/VRR monitors do not swing between low Hz and 144 Hz.
+            EventFlow::Poll
         };
         with_win32_app(|app| app.time_fps_wake = time_fps_wake);
         flow
@@ -651,7 +630,11 @@ impl Cx {
             self.adopt_compiled_shaders(&d3d11_cx);
         }
         // ok here we send out to all our childprocesses
-
+        // Keep presenting steadily on vsync even when idle so G-Sync/VRR monitors
+        // do not jump between 0 FPS and 144 Hz.
+        if !self.any_passes_dirty() && !d3d11_windows.is_empty() {
+            self.repaint_windows();
+        }
         let presented = self.handle_repaint(d3d11_windows, d3d11_cx);
         // A presenting pass blocks in the frame-latency wait or Present, pacing
         // the Poll loop to the display. A pass that presents nothing has no

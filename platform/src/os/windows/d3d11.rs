@@ -892,7 +892,6 @@ impl Cx {
         let mut latency_wait_timed_out = false;
         if vsync
             && !holds_credit
-            && !d3d11_window.is_in_resize
             && !d3d11_window.frame_latency_waitable.is_invalid()
         {
             unsafe {
@@ -2119,10 +2118,6 @@ impl D3d11Window {
 
     pub fn start_resize(&mut self) {
         self.is_in_resize = true;
-        // A live resize presents unpaced (Present(0) + DwmFlush), so its waitable
-        // is no longer a frame clock — retire the beat and let the resize SetTimer
-        // heartbeat drive the loop until the drag ends.
-        try_with_win32_app(|app| app.unregister_beat_handle(self.window_id));
     }
 
     // switch back to swapchain
@@ -2132,18 +2127,6 @@ impl D3d11Window {
         // changed while the user was dragging across monitors).
         self.alloc_size = Vec2d::default();
         self.alloc_dpi = 0.0;
-        // Live-resize presents without vsync and skips the frame-latency wait, but
-        // every retired Present still credits the waitable semaphore, so a credit
-        // is almost certainly waiting. Claim it rather than waiting for the next
-        // one: the first frame after the drag then goes out immediately instead of
-        // sitting out a whole refresh (the old code drained the semaphore to zero
-        // here, which made every resize end with a visible stall). Any surplus
-        // credits are capped by the chain's maximum frame latency, so pacing
-        // re-establishes itself within a frame or two by itself.
-        if !self.frame_latency_waitable.is_invalid() {
-            let (window_id, handle) = (self.window_id, self.frame_latency_waitable);
-            try_with_win32_app(|app| app.register_beat_handle(window_id, handle, true));
-        }
     }
 
     /// The app-time of the first display flip at or after `wake_time` — the
@@ -2320,11 +2303,8 @@ impl D3d11Window {
     /// caller must re-mark the pass dirty to schedule a re-present.
     pub fn present(&mut self, vsync: bool, latency_wait_timed_out: bool) -> bool {
         unsafe {
-            // During an active window resize, present without the vsync interval and rely on
-            // dwm_flush() below for compositor sync: a blocking Present(1) would add up to a refresh
-            // interval of latency to every resize frame, making live-resize feel heavier. Steady-
-            // state frames still present with vsync.
-            let sync_interval = if vsync && !self.is_in_resize { 1 } else { 0 };
+            // Keep vsync Present(1) during move/resize too so DWM/VRR does not jump.
+            let sync_interval = if vsync { 1 } else { 0 };
             // After a timed-out frame-latency wait, a blocking Present could park the
             // thread until DWM recovers (potentially forever); present non-blocking
             // instead and treat "still busy" as a benign dropped frame.

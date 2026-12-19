@@ -283,7 +283,12 @@ unsafe fn drain_messages() -> bool {
     !matches!(with_win32_app(|app| app.event_flow.clone()), EventFlow::Exit)
 }
 
-/// Hands a message the Wait flow took to its window, then paints unless it was the signal poll.
+/// Hands a message the Wait flow took to its window.
+///
+/// The handler already marks the UI dirty and switches the loop to Poll when a
+/// frame is needed. Painting here presented immediately on every mouse move, off
+/// the vsync beat, so hover updates arrived in bursts. The next beat paints one
+/// coalesced frame. Adjacent mouse-moves are still merged before dispatch.
 unsafe fn dispatch_waited_message(msg: MSG) {
     let msg = coalesce_mouse_move(msg);
     let msg = coalesce_mouse_wheel(msg);
@@ -294,7 +299,6 @@ unsafe fn dispatch_waited_message(msg: MSG) {
             let now = app.time_now();
             app.frame_trace.tick(TickSource::Message, now, None);
         });
-        Win32App::do_callback(Win32Event::Paint);
     }
 }
 
@@ -863,11 +867,9 @@ impl Win32App {
                     }));
                 }
                 Win32Timer::Resize { .. } => {
-                    with_win32_app(|app| {
-                        let now = app.time_now();
-                        app.frame_trace.tick(TickSource::Timer, now, None);
-                    });
-                    Win32App::do_callback(Win32Event::Paint);
+                    // During a window move, DWM moves the existing surface smoothly on its own.
+                    // Forcing a full Paint from the 8 ms SetTimer modal heartbeat stalls dragging
+                    // against vsync. Actual resizes still paint via WM_SIZING / WM_SIZE.
                 }
                 Win32Timer::DragDrop { .. } => {
                     with_win32_app(|app| {
