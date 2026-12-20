@@ -1425,6 +1425,7 @@ impl Video {
             self.playback_state = PlaybackState::Playing;
             self.draw_bg.set_uniform(cx, id!(show_thumbnail), &[0.0]);
         }
+        self.redraw(cx);
     }
 
     fn controls_interactable(&self) -> bool {
@@ -1629,8 +1630,12 @@ impl Video {
             self.should_prepare_playback = true;
             self.autoplay = true;
             self.maybe_prepare_playback(cx);
+        } else if self.playback_state == PlaybackState::Preparing {
+            self.autoplay = true;
         } else if self.playback_state == PlaybackState::Prepared {
             cx.begin_video_playback(self.id);
+            self.playback_state = PlaybackState::Playing;
+            self.draw_bg.set_uniform(cx, id!(show_thumbnail), &[0.0]);
         }
     }
 

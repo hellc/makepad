@@ -219,7 +219,7 @@ pub struct CodeEditor {
     #[source]
     source: ScriptObjectRef,
     #[walk]
-    walk: Walk,
+    pub walk: Walk,
     #[live]
     scroll_bars: ScrollBars,
     #[live]

@@ -22,6 +22,8 @@ pub struct Cx2d<'a, 'b> {
     //pub (crate) overlay_sweep_lock: Option<Rc<RefCell<Area>>>,
     pub(crate) turtles: Vec<Turtle>,
     pub(crate) finished_rows: Vec<usize>,
+    /// Cursor width of each finished row, used for `align.x`.
+    pub(crate) finished_row_widths: Vec<f64>,
     pub(crate) finished_walks: Vec<FinishedWalk>,
     pub(crate) turtle_clips: Vec<(Vec2d, Vec2d)>,
     pub(crate) align_list: Vec<AlignEntry>,
@@ -48,6 +50,7 @@ pub struct Cx2d<'a, 'b> {
 struct Cx2dScratch {
     turtles: Vec<Turtle>,
     finished_rows: Vec<usize>,
+    finished_row_widths: Vec<f64>,
     finished_walks: Vec<FinishedWalk>,
     turtle_clips: Vec<(Vec2d, Vec2d)>,
     align_list: Vec<AlignEntry>,
@@ -62,6 +65,7 @@ impl Drop for Cx2d<'_, '_> {
     fn drop(&mut self) {
         self.turtles.clear();
         self.finished_rows.clear();
+        self.finished_row_widths.clear();
         self.finished_walks.clear();
         self.turtle_clips.clear();
         self.align_list.clear();
@@ -70,6 +74,7 @@ impl Drop for Cx2d<'_, '_> {
         self.cx.global::<Cx2dScratchPool>().0.push(Cx2dScratch {
             turtles: std::mem::take(&mut self.turtles),
             finished_rows: std::mem::take(&mut self.finished_rows),
+            finished_row_widths: std::mem::take(&mut self.finished_row_widths),
             finished_walks: std::mem::take(&mut self.finished_walks),
             turtle_clips: std::mem::take(&mut self.turtle_clips),
             align_list: std::mem::take(&mut self.align_list),
@@ -91,6 +96,7 @@ impl Drop for Cx2d<'_, '_> {
 pub struct DrawUnwindMark {
     turtles: usize,
     finished_rows: usize,
+    finished_row_widths: usize,
     finished_walks: usize,
     turtle_clips: usize,
     align_list: usize,
@@ -128,6 +134,7 @@ impl<'a, 'b> Cx2d<'a, 'b> {
         DrawUnwindMark {
             turtles: self.turtles.len(),
             finished_rows: self.finished_rows.len(),
+            finished_row_widths: self.finished_row_widths.len(),
             finished_walks: self.finished_walks.len(),
             turtle_clips: self.turtle_clips.len(),
             align_list: self.align_list.len(),
@@ -148,6 +155,7 @@ impl<'a, 'b> Cx2d<'a, 'b> {
     pub fn unwind_to(&mut self, mark: DrawUnwindMark) {
         self.turtles.truncate(mark.turtles);
         self.finished_rows.truncate(mark.finished_rows);
+        self.finished_row_widths.truncate(mark.finished_row_widths);
         self.finished_walks.truncate(mark.finished_walks);
         self.turtle_clips.truncate(mark.turtle_clips);
         self.align_list.truncate(mark.align_list);
@@ -179,6 +187,7 @@ impl<'a, 'b> Cx2d<'a, 'b> {
         let mut scratch = cx.global::<Cx2dScratchPool>().0.pop().unwrap_or_default();
         scratch.turtle_clips.reserve(1024usize.saturating_sub(scratch.turtle_clips.len()));
         scratch.finished_rows.reserve(1024usize.saturating_sub(scratch.finished_rows.len()));
+        scratch.finished_row_widths.reserve(1024usize.saturating_sub(scratch.finished_row_widths.len()));
         scratch.finished_walks.reserve(1024usize.saturating_sub(scratch.finished_walks.len()));
         scratch.turtles.reserve(64usize.saturating_sub(scratch.turtles.len()));
         scratch.align_list.reserve(65536usize.saturating_sub(scratch.align_list.len()));
@@ -194,6 +203,7 @@ impl<'a, 'b> Cx2d<'a, 'b> {
             cx,
             turtle_clips: scratch.turtle_clips,
             finished_rows: scratch.finished_rows,
+            finished_row_widths: scratch.finished_row_widths,
             finished_walks: scratch.finished_walks,
             turtles: scratch.turtles,
             align_list: scratch.align_list,

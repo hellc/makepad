@@ -685,6 +685,7 @@ struct WorkerSession {
     want_play: bool,
     prepared: bool,
     prepare_sent: bool,
+    preview_presented: bool,
     temp_file: Option<PathBuf>,
     has_audio: bool,
     audio: Option<SrAudioOut>,
@@ -981,6 +982,7 @@ fn create_session(
             want_play: autoplay,
             prepared: false,
             prepare_sent: false,
+            preview_presented: false,
             temp_file: temp_file.take(),
             has_audio,
             audio,
@@ -1219,8 +1221,16 @@ fn maybe_anchor_clock(s: &mut WorkerSession, pts_hns: i64) {
     s.await_clock_anchor = false;
 }
 
-fn present_video_sample(session: u64, s: &mut WorkerSession, sample: IMFSample, timestamp: i64) {
-    maybe_anchor_clock(s, timestamp);
+fn present_video_sample(
+    session: u64,
+    s: &mut WorkerSession,
+    sample: IMFSample,
+    timestamp: i64,
+    anchor_clock: bool,
+) {
+    if anchor_clock {
+        maybe_anchor_clock(s, timestamp);
+    }
     let position_ms = if timestamp > 0 {
         (timestamp as u128) / 10_000
     } else {
@@ -1426,6 +1436,11 @@ fn tick_session(session: u64, s: &mut WorkerSession) {
                         session,
                         playing: true,
                     });
+                } else if !s.preview_presented {
+                    if let Some((sample, pts)) = s.pending_video.as_ref() {
+                        present_video_sample(session, s, sample.clone(), *pts, false);
+                        s.preview_presented = true;
+                    }
                 }
                 static LOGGED: AtomicBool = AtomicBool::new(false);
                 if !LOGGED.swap(true, Ordering::Relaxed) {
@@ -1513,7 +1528,7 @@ fn tick_session(session: u64, s: &mut WorkerSession) {
             }
             VideoSync::Present => {
                 let (sample, pts) = s.pending_video.take().unwrap();
-                present_video_sample(session, s, sample, pts);
+                present_video_sample(session, s, sample, pts, true);
                 return;
             }
         }
@@ -1541,6 +1556,7 @@ pub struct WindowsMfSourceReaderPlayer {
     position_ms: u128,
     playing: AtomicBool,
     preparing: AtomicBool,
+    preview_waiting: AtomicBool,
     alive: bool,
     zero_copy: bool,
     yuv_matrix: f32,
@@ -1608,6 +1624,7 @@ impl WindowsMfSourceReaderPlayer {
             position_ms: 0,
             playing: AtomicBool::new(autoplay),
             preparing: AtomicBool::new(true),
+            preview_waiting: AtomicBool::new(true),
             alive: true,
             zero_copy: false,
             yuv_matrix: YuvColorMatrix::BT709.as_f32(),
@@ -1620,6 +1637,7 @@ impl WindowsMfSourceReaderPlayer {
             match ev {
                 SrEvent::CreateFailed { error, .. } => {
                     self.preparing.store(false, Ordering::Relaxed);
+                    self.preview_waiting.store(false, Ordering::Relaxed);
                     if !self.prepare_notified {
                         self.prepare_result = Some(Err(error));
                     }
@@ -1660,6 +1678,7 @@ impl WindowsMfSourceReaderPlayer {
                 SrEvent::Error { error, .. } => {
                     self.preparing.store(false, Ordering::Relaxed);
                     self.playing.store(false, Ordering::Relaxed);
+                    self.preview_waiting.store(false, Ordering::Relaxed);
                     // Prepared + first-frame DXGI failure can arrive in one drain;
                     // never overwrite an Ok prepare with a later frame Error.
                     if !self.prepare_notified && self.prepare_result.is_none() {
@@ -1718,6 +1737,7 @@ impl WindowsMfSourceReaderPlayer {
         let Some((frame, position_ms)) = self.pending_frame.take() else {
             return false;
         };
+        self.preview_waiting.store(false, Ordering::Relaxed);
         self.position_ms = position_ms;
         match crate::gpu_texture::adopt_d3d11_nv12_biplanar(
             &self.d3d11_device,
@@ -1846,7 +1866,9 @@ impl WindowsMfSourceReaderPlayer {
     }
 
     pub fn keep_polling(&self) -> bool {
-        self.preparing.load(Ordering::Relaxed) || self.playing.load(Ordering::Relaxed)
+        self.preparing.load(Ordering::Relaxed)
+            || self.playing.load(Ordering::Relaxed)
+            || self.preview_waiting.load(Ordering::Relaxed)
     }
 
     pub fn cleanup(&mut self) {
@@ -1855,6 +1877,7 @@ impl WindowsMfSourceReaderPlayer {
             self.alive = false;
             self.playing.store(false, Ordering::Relaxed);
             self.preparing.store(false, Ordering::Relaxed);
+            self.preview_waiting.store(false, Ordering::Relaxed);
             self.gpu_frame_keep_alive = None;
         }
     }

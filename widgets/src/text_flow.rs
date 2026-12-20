@@ -800,7 +800,7 @@ pub struct TextFlow {
     #[live]
     pub text_overflow: TextOverflow,
     #[walk]
-    walk: Walk,
+    pub walk: Walk,
 
     #[rust]
     area_stack: SmallVec<[Area; 4]>,
@@ -920,7 +920,7 @@ pub struct TextFlow {
     pub areas_tracker: RectAreasTracker,
 
     #[layout]
-    layout: Layout,
+    pub layout: Layout,
 
     #[live]
     quote_layout: Layout,

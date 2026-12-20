@@ -251,6 +251,9 @@ struct WorkerSession {
     last_pts: Option<i64>,
     temp_file: Option<PathBuf>,
     want_play: bool,
+    preview_started: bool,
+    preview_presented: bool,
+    preview_was_muted: bool,
     pending_seek_ms: Option<u64>,
     pending_mute: Option<bool>,
     pending_volume: Option<f64>,
@@ -559,6 +562,9 @@ fn create_session(
             temp_file: temp_file.take(),
             want_play: autoplay,
             autoplay,
+            preview_started: false,
+            preview_presented: false,
+            preview_was_muted: false,
             pending_seek_ms: None,
             pending_mute: None,
             pending_volume: None,
@@ -871,7 +877,23 @@ fn tick_session(session: u64, s: &mut WorkerSession) {
         }
     }
 
-    if !s.prepared || !s.want_play {
+    if s.want_play && s.preview_started && !s.preview_presented {
+        let _ = unsafe { s.engine.SetMuted(s.preview_was_muted) };
+        s.preview_presented = true;
+    }
+
+    let preview_idle = s.prepared && s.prepare_sent && !s.want_play && !s.preview_presented;
+    if preview_idle {
+        if unsafe { s.engine.IsPaused() }.as_bool() {
+            if !s.preview_started {
+                s.preview_was_muted = unsafe { s.engine.GetMuted() }.as_bool();
+                let _ = unsafe { s.engine.SetMuted(true) };
+                let _ = unsafe { s.engine.Play() };
+                s.preview_started = true;
+            }
+            return;
+        }
+    } else if !s.prepared || !s.want_play {
         return;
     }
     if unsafe { s.engine.IsPaused() }.as_bool() {
@@ -887,6 +909,7 @@ fn tick_session(session: u64, s: &mut WorkerSession) {
     }
     s.last_pts = Some(pts);
 
+    let mut preview_frame_pushed = false;
     with_media_d3d11_lock(|| {
         ensure_render_textures(s);
         let write_index = s.write_index;
@@ -942,7 +965,15 @@ fn tick_session(session: u64, s: &mut WorkerSession) {
             height: s.height,
             position_ms,
         });
+        preview_frame_pushed = true;
     });
+    if preview_idle && preview_frame_pushed && !s.want_play {
+        let _ = unsafe { s.engine.Pause() };
+        let _ = unsafe { s.engine.SetMuted(s.preview_was_muted) };
+        let _ = unsafe { s.engine.SetCurrentTime(0.0) };
+        s.last_pts = None;
+        s.preview_presented = true;
+    }
 }
 
 /// Rebuild Media Engine with BGRA output after NV12 Transfer proves unusable.
@@ -1031,6 +1062,7 @@ pub struct WindowsVideoPlayer {
     position_ms: u128,
     playing: AtomicBool,
     preparing: AtomicBool,
+    preview_waiting: AtomicBool,
     alive: bool,
 }
 
@@ -1139,6 +1171,7 @@ impl WindowsVideoPlayer {
             position_ms: 0,
             playing: AtomicBool::new(false),
             preparing: AtomicBool::new(true),
+            preview_waiting: AtomicBool::new(true),
             alive: true,
         })
     }
@@ -1148,6 +1181,7 @@ impl WindowsVideoPlayer {
             match ev {
                 MfEvent::CreateFailed { error, .. } => {
                     self.preparing.store(false, Ordering::Relaxed);
+                    self.preview_waiting.store(false, Ordering::Relaxed);
                     if !self.prepare_notified {
                         self.prepare_result = Some(Err(error));
                     }
@@ -1185,6 +1219,7 @@ impl WindowsVideoPlayer {
                 MfEvent::Error { error, .. } => {
                     self.preparing.store(false, Ordering::Relaxed);
                     self.playing.store(false, Ordering::Relaxed);
+                    self.preview_waiting.store(false, Ordering::Relaxed);
                     if !self.prepare_notified {
                         self.prepare_result = Some(Err(error));
                     } else {
@@ -1245,7 +1280,9 @@ impl WindowsVideoPlayer {
     }
 
     pub fn keep_polling(&self) -> bool {
-        self.is_preparing() || self.is_playing()
+        self.is_preparing()
+            || self.is_playing()
+            || self.preview_waiting.load(Ordering::Relaxed)
     }
 
     pub fn set_volume(&self, volume: f64) {
@@ -1277,6 +1314,7 @@ impl WindowsVideoPlayer {
         let Some(frame) = self.pending_frame.take() else {
             return false;
         };
+        self.preview_waiting.store(false, Ordering::Relaxed);
         self.position_ms = frame.position_ms;
         if frame.nv12 {
             match crate::gpu_texture::adopt_d3d11_nv12_texture2d_biplanar(
@@ -1395,6 +1433,7 @@ impl WindowsVideoPlayer {
             self.alive = false;
             self.playing.store(false, Ordering::Relaxed);
             self.preparing.store(false, Ordering::Relaxed);
+            self.preview_waiting.store(false, Ordering::Relaxed);
         }
     }
 }

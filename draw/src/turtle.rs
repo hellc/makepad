@@ -3918,6 +3918,29 @@ fn row_align_x_shift(
     align_x * (inner_width - used).max(0.0)
 }
 
+/// Wrapped-row alignment uses the cursor position at the end of the row.
+/// Summing walk widths counts an inline indent twice when the following text
+/// reports a width that already includes that indent. A row whose cursor never
+/// left the start falls back to the walk sum.
+fn row_align_x_shift_used(
+    align_x: f64,
+    inner_width: f64,
+    spacing: f64,
+    walks: &[FinishedWalk],
+    occupied_width: f64,
+) -> f64 {
+    if align_x == 0.0 || walks.is_empty() || inner_width.is_nan() {
+        return 0.0;
+    }
+    let used = if occupied_width > 0.0 {
+        occupied_width
+    } else {
+        let gaps = spacing * walks.len().saturating_sub(1) as f64;
+        walks.iter().map(|w| w.outer_size.x).sum::<f64>() + gaps
+    };
+    align_x * (inner_width - used).max(0.0)
+}
+
 /// The vertical counterpart of [`row_align_x_shift`] for a `Flow::Down` column.
 ///
 /// A `height: Fill` child that draws shorter than its slot leaves genuine slack;
@@ -4927,11 +4950,12 @@ impl<'a, 'b> Cx2d<'a, 'b> {
                                 .iter()
                                 .any(|walk| walk.in_flow));
                     let start_dx = if use_start {
-                        row_align_x_shift(
+                        row_align_x_shift_used(
                             align.x,
                             inner_width,
                             spacing,
                             &self.finished_walks[row_start..row_end],
+                            self.finished_row_widths[row_index],
                         )
                     } else {
                         0.0
@@ -5049,6 +5073,7 @@ impl<'a, 'b> Cx2d<'a, 'b> {
 
         self.align_list.push(AlignEntry::EndClip);
         self.finished_rows.truncate(turtle_rows_start);
+        self.finished_row_widths.truncate(turtle_rows_start);
         self.finished_walks.truncate(turtle_walks_start);
         let turtle = self.turtles.pop().unwrap();
 
@@ -5779,6 +5804,8 @@ impl<'a, 'b> Cx2d<'a, 'b> {
 
         self.turtle_mut().prev_row_metrics = self.turtle().current_row_metrics;
         self.turtle_mut().current_row_metrics = Metrics::default();
+        self.finished_row_widths
+            .push(self.turtle().inner_used_width_current_row().max(0.0));
         self.finished_rows.push(self.finished_walks.len());
         row_bottom_forgiveness
     }
