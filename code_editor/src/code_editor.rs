@@ -782,8 +782,20 @@ impl CodeEditor {
             self.gutter_chars = 0;
             0.0
         };
-        let text_width = turtle_rect.size.x - gutter_width - self.pad_left_top.x - self.pad_right;
-        session.set_wrap_column(self.word_wrap.then(|| (text_width / self.cell_size.x) as usize));
+        // A Fit width is still NaN while the turtle is open. Wrap against the
+        // width this editor is allowed to take, otherwise the wrap column
+        // collapses and every line breaks after a few characters.
+        let available_width = if turtle_rect.size.x.is_finite() {
+            turtle_rect.size.x
+        } else {
+            cx.current_turtle_max_width()
+                .unwrap_or_else(|| cx.compute_max_width_from_ancestors())
+        };
+        let text_width = available_width - gutter_width - self.pad_left_top.x - self.pad_right;
+        session.set_wrap_column(
+            (self.word_wrap && text_width.is_finite() && self.cell_size.x > 0.0)
+                .then(|| ((text_width / self.cell_size.x) as usize).max(1)),
+        );
 
         // A Fit editor is bounded by its turtle's max (Size::Fit max or Walk::max_height),
         // and with neither it's as tall as its text, so every line is in view.
