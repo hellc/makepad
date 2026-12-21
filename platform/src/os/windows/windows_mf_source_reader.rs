@@ -565,7 +565,7 @@ fn with_bootstrap<F: FnOnce(&mut SessionBootstrap)>(session: u64, f: F) {
 
 enum CreateSource {
     Url(String),
-    Memory { bytes: Vec<u8>, video_id: u64 },
+    Memory { bytes: std::sync::Arc<[u8]>, video_id: u64 },
 }
 
 enum SrCmd {
@@ -915,10 +915,10 @@ fn create_session(
         let url = match source {
             CreateSource::Url(url) => url,
             CreateSource::Memory { bytes, video_id } => {
-                let ext = detect_container_extension(&bytes);
+                let ext = detect_container_extension(bytes.as_ref());
                 let tmp_path =
                     std::env::temp_dir().join(format!("makepad_sr_video_{video_id}.{ext}"));
-                std::fs::write(&tmp_path, &bytes)
+                std::fs::write(&tmp_path, bytes.as_ref())
                     .map_err(|e| format!("temp write failed: {e}"))?;
                 temp_file = Some(tmp_path.clone());
                 path_to_file_url(&tmp_path.to_string_lossy())
@@ -1590,7 +1590,7 @@ impl WindowsMfSourceReaderPlayer {
             VideoSource::Network(url) => CreateSource::Url(url.clone()),
             VideoSource::Filesystem(path) => CreateSource::Url(path_to_file_url(path)),
             VideoSource::InMemory(data) => CreateSource::Memory {
-                bytes: data.as_ref().clone(),
+                bytes: std::sync::Arc::from(data.as_slice()),
                 video_id: video_id.0,
             },
             VideoSource::Camera(..)

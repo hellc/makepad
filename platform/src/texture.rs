@@ -986,6 +986,25 @@ impl CxTexture {
         }
     }
 
+    /// Drops the CPU pixel buffer of a texture whose last handle is gone.
+    ///
+    /// The slot stays reusable. A later upload writes a fresh buffer into it.
+    pub(crate) fn clear_pixel_data(&mut self) {
+        match &mut self.format {
+            TextureFormat::VecBGRAu8_32 { data, .. }
+            | TextureFormat::VecCubeBGRAu8_32 { data, .. }
+            | TextureFormat::VecMipBGRAu8_32 { data, .. } => *data = None,
+            TextureFormat::VecMipRGBAf32 { data, .. }
+            | TextureFormat::VecRGBAf32 { data, .. }
+            | TextureFormat::VecRf32 { data, .. } => *data = None,
+            TextureFormat::VecRu8 { data, .. }
+            | TextureFormat::VecRGu8 { data, .. } => *data = None,
+            _ => {}
+        }
+        self.animation = None;
+        self.natural_size = None;
+    }
+
     #[allow(unused)]
     pub(crate) fn updated(&self) -> TextureUpdated {
         match self.format {

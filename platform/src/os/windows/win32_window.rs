@@ -1470,6 +1470,13 @@ impl Win32Window {
         }
     }
 
+    /// Asks the window to close through `WM_CLOSE`, so the app can cancel it.
+    pub fn request_close(&self) {
+        unsafe {
+            let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+
     pub fn show(&self) {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_SHOW);

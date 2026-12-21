@@ -842,6 +842,7 @@ impl Cx {
             .and_then(|scope| d3d11_windows.iter().find(|window| window.window_id == scope))
             .map_or(0.0, |window| window.refresh_period);
         self.compute_pass_repaint_order(&mut passes_todo, time_now, frame_interval);
+        self.retire_unused_textures();
         if !self.textures.1.retired.is_empty() {
             self.poll_texture_lifetimes();
         }
@@ -1069,9 +1070,15 @@ impl Cx {
                     // Remove the D3d11Window now so later ops cannot touch the destroyed hwnd.
                     if let Some(index) = d3d11_windows.iter().position(|w| w.window_id == window_id)
                     {
-                        self.windows[window_id].is_created = false;
-                        d3d11_windows[index].win32_window.close_window();
-                        d3d11_windows.remove(index);
+                        // A normal window closes through WM_CLOSE so the app can cancel it.
+                        // Popups still destroy immediately; they have no close-request path.
+                        if d3d11_windows[index].win32_window.is_popup {
+                            self.windows[window_id].is_created = false;
+                            d3d11_windows[index].win32_window.close_window();
+                            d3d11_windows.remove(index);
+                        } else {
+                            d3d11_windows[index].win32_window.request_close();
+                        }
                     }
                 }
                 CxOsOp::MinimizeWindow(window_id) => {

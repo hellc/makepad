@@ -109,7 +109,7 @@ enum CreateSource {
         /// Optional staged temp file to delete when the session ends.
         cleanup: Option<PathBuf>,
     },
-    Memory { bytes: Vec<u8>, video_id: u64 },
+    Memory { bytes: std::sync::Arc<[u8]>, video_id: u64 },
 }
 
 enum MfCmd {
@@ -472,10 +472,10 @@ fn create_session(
                 url
             }
             CreateSource::Memory { bytes, video_id } => {
-                let ext = detect_container_extension(&bytes);
+                let ext = detect_container_extension(bytes.as_ref());
                 let tmp_path =
                     std::env::temp_dir().join(format!("makepad_video_{video_id}.{ext}"));
-                std::fs::write(&tmp_path, &bytes)
+                std::fs::write(&tmp_path, bytes.as_ref())
                     .map_err(|e| format!("temp write failed: {e}"))?;
                 temp_file = Some(tmp_path.clone());
                 path_to_file_url(&tmp_path.to_string_lossy())
@@ -1132,7 +1132,7 @@ impl WindowsVideoPlayer {
                 }
             }
             VideoSource::InMemory(data) => CreateSource::Memory {
-                bytes: data.as_ref().clone(),
+                bytes: std::sync::Arc::from(data.as_slice()),
                 video_id: video_id.0,
             },
             VideoSource::Camera(..) => {

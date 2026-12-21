@@ -149,14 +149,22 @@ impl Cx {
             self.publications.set_envelope(allowance / 4);
             crate::log!("retained-upload budgets: adapter_bytes={} process_allowance={} allocation_limit={} source={}", reported, self.memory_budget(), allowance / 4, if reported != 0 { "DXGI_adapter_budget" } else { "process_allowance_fallback" });
         }
-        self.draw_lists.1.allocations.collect_for_frame(
-            self.repaint_id,
-            self.textures
-                .1
-                .serials
-                .completed
-                .load(std::sync::atomic::Ordering::Acquire),
-        );
+        let completed = self
+            .textures
+            .1
+            .serials
+            .completed
+            .load(std::sync::atomic::Ordering::Acquire);
+        self.draw_lists
+            .1
+            .allocations
+            .collect_for_frame(self.repaint_id, completed);
+        // One 64-record sweep cannot retire the charges a redraw releases.
+        // OpenGL already drains that backlog in the same frame.
+        self.draw_lists
+            .1
+            .allocations
+            .collect_backlog(self.repaint_id, completed, 8);
         let _phase = crate::thread::ui_hang::ui_phase_detail(
             crate::thread::UiPhase::DrawList,
             draw_list_id.index() as u32,
@@ -297,13 +305,20 @@ impl Cx {
                             || draw_item.instances.as_ref().map_or(0, |v| v.len()),
                             |p| p.float_len(),
                         );
-                        let replaces =
-                            draw_item
-                                .retained_instances
-                                .as_ref()
-                                .is_none_or(|publication| {
-                                    draw_item.os.inst_vbuf.retained_replaces(publication)
-                                });
+                        // A non-retained upload reuses the existing D3D buffer
+                        // whenever the slot count is unchanged. Charging a new
+                        // allocation on every dirty redraw leaked one record
+                        // per draw item per frame.
+                        let replaces = match draw_item.retained_instances.as_ref() {
+                            Some(publication) => {
+                                draw_item.os.inst_vbuf.retained_replaces(publication)
+                            }
+                            None => {
+                                draw_item.os.inst_vbuf.buffer.is_none()
+                                    || draw_item.os.inst_vbuf.retained_publication.is_some()
+                                    || draw_item.os.inst_vbuf.last_size != slots
+                            }
+                        };
                         let charge = if replaces {
                             let capacity = if draw_item.retained_instances.is_some() {
                                 slots.next_power_of_two().max(64) * 4
@@ -4662,6 +4677,56 @@ impl CxOsTexture {
     }
 }
 impl Cx {
+    /// Returns GPU storage and CPU pixels of textures whose handles are gone.
+    ///
+    /// Dropping the last `Texture` only marks the pool slot free. The D3D
+    /// resource and the decoded pixels stay in that slot, and a reused slot
+    /// parks the previous resource in `previous_platform_resource`. Windows
+    /// never consumes that parked resource, so every closed room left its
+    /// images allocated. Retire both after the handles are gone.
+    pub(crate) fn retire_unused_textures(&mut self) {
+        let mut retired_os = Vec::new();
+        while let Some(slot) = self.textures.0.take_free_retirement() {
+            let generation = self.textures.0.pool[slot].generation;
+            let id = TextureId::from_pool_slot(slot, generation);
+            if let Some(previous) = self.textures[id].previous_platform_resource.take() {
+                retired_os.push(previous);
+            }
+            let managed = {
+                let format = &self.textures[id].format;
+                format.is_vec() || format.is_render() || format.is_depth()
+            };
+            if managed {
+                self.release_texture_allocation(id);
+            } else if self.textures[id].os.texture.is_some()
+                || self.textures[id].os.shader_resource_view.is_some()
+            {
+                let os = std::mem::take(&mut self.textures[id].os);
+                self.textures[id].reset_allocation();
+                retired_os.push(os);
+            }
+            self.textures[id].clear_pixel_data();
+        }
+        for item in &mut self.textures.0.pool {
+            if let Some(previous) = item.item.previous_platform_resource.take() {
+                retired_os.push(previous);
+            }
+        }
+        if retired_os.is_empty() {
+            return;
+        }
+        let serial = self.frame_submission_serial();
+        for os in retired_os {
+            let bytes = os.allocated_bytes(self).unwrap_or(0);
+            self.textures.1.retired.push(crate::texture::RetiredTexture {
+                serial,
+                bytes,
+                os,
+            });
+        }
+        self.poll_texture_lifetimes();
+    }
+
     pub(crate) fn detach_released_texture(&mut self, _id: TextureId) {
         let Some(device) = self.os.d3d11_device.as_ref() else {
             return;
